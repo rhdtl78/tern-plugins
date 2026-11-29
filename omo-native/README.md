@@ -114,9 +114,27 @@ executable launcher. In `tern plugin list --json`, look
 for `omo-native` with `status: "ready"`, `host: true`, `window: true`, and
 no catalog problems. A `ready` result while the daemon is stopped only
 checks the files on disk; in that case, open the intended profile normally
-and verify from that window. From the intended Tern window, launch **OMO: New Session**
-and confirm the new chat opens with an editable composer. The catalog alone
-does not verify that the launcher started or that a model can answer.
+and verify from that window.
+
+To verify that a new chat can start from the active package, use the intended
+Tern window's isolated environment and run `tern new tab` with the absolute
+path to the active package launcher. For example, from a shell that has the
+intended profile's environment, run:
+
+```sh
+active_launcher="/absolute/path/to/active/omo-native/omo-native"
+test -x "$active_launcher" &&
+  tern new tab --json --cwd "$PWD" --keep-open -- "$active_launcher"
+```
+
+Replace `active_launcher` with the path you verified above: the installed
+copy's `omo-native/omo-native`, or the linked target's `omo-native` launcher.
+Confirm the new chat opens with an editable composer. This direct launch
+checks that the selected active package's launcher starts and opens a chat; it
+bypasses the **OMO: New Session** palette command and does not verify which
+executable that registered command selects. It also does not show that a model
+can answer. The palette item may be checked separately for registration, but
+its appearance alone is not an end-to-end launch test.
 
 Leave existing chats and the daemon running. Existing chats continue with code
 already loaded by their process; reopen a saved chat when you choose to use
@@ -128,7 +146,8 @@ the host does not update it. See [Mobile setup](#mobile-setup-android-and-ios).
 **Roll back if apply or verification fails.** For an installed copy, use
 `tern plugin install "<saved-backup>/omo-native" --force --json`. For a linked
 plugin, use `tern plugin link "<previous-target>" --json`. Repeat the active-path,
-content, permission, catalog and new-chat checks against the previous package.
+content, permission, catalog and direct-launch new-chat checks against the
+previous package.
 Neither rollback requires downloading the old revision. If the backup or
 previous target is unavailable, stop rather than switching install modes or
 guessing a revision.
