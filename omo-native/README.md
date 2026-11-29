@@ -63,16 +63,75 @@ host-connected chat, `/new` and `/resume` worked; launching those actions from
 the paired palette and restoring a transcript containing messages were not
 verified.
 
-### Update OMO Native
+### Update or roll back OMO Native
 
-If OMO Native is already installed from GitHub, run:
+Run the plugin commands against the intended Tern profile and window. Before
+changing anything, record the plugin directory and catalog:
 
 ```sh
-tern plugin install github.com/rhdtl78/tern-plugins/omo-native --force
-tern plugin list
+tern plugin dir
+tern plugin list --json
 ```
 
-Tern replaces the installed copy and prints the Git commit it installed. If OMO Native is still linked from a local checkout, follow the unlink and install steps above instead. To use the updated code in an existing OMO Native chat, close and reopen the chat. If you sourced `shell-integration.sh`, start a fresh shell and source it again to pick up changes to the shell function itself.
+An `omo-native.path` file in that directory means the plugin is **linked**.
+Record the target path. Otherwise, `omo-native/` is the **installed copy**.
+Record its manifest version and its source commit from
+`omo-native/.tern-origin.json` if it exists. A directory install may have no
+origin record; do not infer a commit from the manifest version alone.
+
+**Prepare an exact release.** In a trusted local checkout, use the verified
+full commit SHA (for example, `4474f971e87014462fe7c014dd584f3c3e65fc9b`
+for 0.2.2). Choose a new snapshot directory outside the plugin directory
+that will remain available after the update:
+
+```sh
+sha=4474f971e87014462fe7c014dd584f3c3e65fc9b
+snapshot="$HOME/tern-plugin-snapshots/$sha"
+mkdir -p "$HOME/tern-plugin-snapshots"
+mkdir "$snapshot" &&
+  git archive --output="$snapshot/source.tar" "$sha" omo-native &&
+  tar -xf "$snapshot/source.tar" -C "$snapshot"
+```
+
+Stop if preparation fails. Check the snapshot against the verified commit
+(`git ls-tree -r "$sha" -- omo-native` and `git show "$sha:omo-native/plugin.toml"`).
+Check the manifest, launcher, host/window scripts and the launcher's executable
+permission (`test -x "$snapshot/omo-native/omo-native"`).
+
+- **Installed copy:** Make and verify a permission-preserving backup of the
+  complete old `omo-native/` outside the plugin directory before replacing it.
+  Then run `tern plugin install "$snapshot/omo-native" --force --json`.
+  A local install does not automatically record the Git SHA; keep your
+  snapshot SHA and installation receipt together.
+- **Linked plugin:** Keep the previous target available and unchanged. Run
+  `tern plugin link "$snapshot/omo-native" --json`. Read `omo-native.path`
+  back to check it points to the new snapshot. Do not switch to an installed
+  copy as part of this update.
+
+**Verify.** Compare the active package with the prepared snapshot, including
+file contents (`diff -r`, excluding `.tern-origin.json` if present) and the
+executable launcher. In `tern plugin list --json`, look
+for `omo-native` with `status: "ready"`, `host: true`, `window: true`, and
+no catalog problems. A `ready` result while the daemon is stopped only
+checks the files on disk; in that case, open the intended profile normally
+and verify from that window. From the intended Tern window, launch **OMO: New Session**
+and confirm the new chat opens with an editable composer. The catalog alone
+does not verify that the launcher started or that a model can answer.
+
+Leave existing chats and the daemon running. Existing chats continue with code
+already loaded by their process; reopen a saved chat when you choose to use
+the new code in it. A sourced `shell-integration.sh` stays defined in that
+shell until you replace the definition or start a fresh shell and source it
+from the active package. The phone's local plugin copy is separate; updating
+the host does not update it. See [Mobile setup](#mobile-setup-android-and-ios).
+
+**Roll back if apply or verification fails.** For an installed copy, use
+`tern plugin install "<saved-backup>/omo-native" --force --json`. For a linked
+plugin, use `tern plugin link "<previous-target>" --json`. Repeat the active-path,
+content, permission, catalog and new-chat checks against the previous package.
+Neither rollback requires downloading the old revision. If the backup or
+previous target is unavailable, stop rather than switching install modes or
+guessing a revision.
 
 ### Remove OMO Native
 
