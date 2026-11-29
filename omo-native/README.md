@@ -118,13 +118,34 @@ and verify from that window.
 
 To verify that a new chat can start from the active package, use the intended
 Tern window's isolated environment and run `tern new tab` with the absolute
-path to the active package launcher. For example, from a shell that has the
-intended profile's environment, run:
+path to the active package launcher. From a shell that targets that Tern
+profile and window and has its intended `HOME` and executable `PATH`, set
+`agent_dir` to the verified absolute path of its
+existing OmO agent directory (not its `sessions` subdirectory). The daemon
+starts the pane, so pass `OMO_CODING_AGENT_DIR` to the child explicitly rather
+than relying on the invoking shell's environment. The command also passes
+`HOME` and `PATH` so the launcher can find the intended runtime. Do not pass
+credentials or copy the rest of your environment onto the command line.
 
 ```sh
 active_launcher="/absolute/path/to/active/omo-native/omo-native"
-test -x "$active_launcher" &&
-  tern new tab --json --cwd "$PWD" --keep-open -- "$active_launcher"
+agent_dir="/absolute/path/to/intended/omo/agent"
+(
+  for path in "$active_launcher" "$agent_dir"; do
+    case "$path" in
+      /*) ;;
+      *) printf '%s\n' 'Use absolute launcher and agent directory paths.' >&2; exit 1 ;;
+    esac
+  done
+  if ! test -f "$active_launcher" || ! test -x "$active_launcher" ||
+     ! test -d "$agent_dir" || ! test -w "$agent_dir" || ! test -x "$agent_dir"; then
+    printf '%s\n' 'Check the executable launcher and writable agent directory.' >&2
+    exit 1
+  fi
+  tern new tab --json --cwd "$PWD" --keep-open -- \
+    /usr/bin/env "HOME=$HOME" "PATH=$PATH" \
+    "OMO_CODING_AGENT_DIR=$agent_dir" "$active_launcher"
+)
 ```
 
 Replace `active_launcher` with the path you verified above: the installed
