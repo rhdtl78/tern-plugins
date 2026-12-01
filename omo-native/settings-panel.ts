@@ -27,7 +27,7 @@ export function effortPanel(v: View) {
   const speed = v.speeds.length ? [
     node("sp-speed", "row", { role: v.pinned ? "omo.speed-open" : "omo.speed" }, [
       button("sp-speed-trigger", v.fast ? "" : "Speed", "speed", {
-        icon: v.fast ? "bolt" : "", aria: "Speed", title: "Speed (Ctrl+S)",
+        icon: v.fast ? "bolt" : "", aria: "Speed",
         role: v.active === "speed" ? "omo.settings-active" : "",
       }),
       node("sp-speed-options", "col", { aria: "Speed options" },
