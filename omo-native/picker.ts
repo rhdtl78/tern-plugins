@@ -1,7 +1,7 @@
 import { basename } from "node:path";
 import type { Setting } from "./model-settings";
 import { plain, string, type Input } from "./surface";
-import { resumeHeaderFields } from "./session";
+import { resumeHeaderFields, type NamedSession } from "./session";
 import { listedHeader, type SavedSession, type SavedTarget } from "./history";
 
 type Row = {
@@ -27,9 +27,9 @@ export function savedRows(sessions: readonly SavedSession[]): Row[] {
 }
 
 /** Recheck the catalog path at activation, not just when the row was listed. */
-export async function selectedSession(target: SavedTarget, cwd: string) {
+export async function selectedSession(target: SavedTarget, cwd: string): Promise<NamedSession> {
   const verify = async () => resumeHeaderFields(target.path, cwd, await listedHeader(target));
-  return { fields: await verify(), verify };
+  return { fields: await verify(), expectedId: target.sessionId, verify };
 }
 
 type Effect = "draw" | "select" | "close" | "use" | "retry" | "back" | undefined;

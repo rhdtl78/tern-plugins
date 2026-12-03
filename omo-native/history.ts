@@ -124,19 +124,30 @@ async function readSession(path: string, cwd: string) {
 
 /** Bind the header bytes to the catalogued file, including across a concurrent rename. */
 export async function listedHeader(target: SavedTarget) {
-  const { path } = target;
-  const stale = () => new Error("Saved session was replaced or changed at its listed path. Reload the list.");
+  return (await boundHeader(target.path, target)).header;
+}
+
+export async function boundHeader(path: string, target?: SavedTarget) {
+  const stale = () => new Error(target
+    ? "Saved session was replaced or changed at its listed path. Reload the list."
+    : "Saved session was replaced or changed. Reopen the intended saved file");
   if (await realpath(path) !== path) throw stale();
   const file = await open(path, openFlags);
   try {
     const stat = await file.stat({ bigint: true });
-    if (!stat.isFile() || fileId(stat) !== target.fileId) throw stale();
-    const bytes = await readInto(file, Buffer.allocUnsafe(windowBytes), 0, 1024);
-    const end = bytes.indexOf(10);
+    const identity = fileId(stat);
+    if (!stat.isFile() || (target && identity !== target.fileId)) throw stale();
+    // Direct opens may end at EOF. One extra byte distinguishes an exact-fit
+    // header from a parseable prefix of a longer line.
+    const bytes = await readInto(file, Buffer.allocUnsafe(windowBytes + (target ? 0 : 1)), 0, 1024);
+    const lf = bytes.indexOf(10);
+    const end = lf < 0 && !target && bytes.length <= windowBytes ? bytes.length : lf;
     const header = end < 0 ? undefined : parse(bytes.toString("utf8", 0, end));
-    if (!header || header.type !== "session" || header.id !== target.sessionId || header.spawnedBy !== undefined
-      || fileId(await lstat(path, { bigint: true })) !== target.fileId || await realpath(path) !== path) throw stale();
-    return header;
+    if (fileId(await lstat(path, { bigint: true })) !== identity || await realpath(path) !== path) throw stale();
+    if (target && (!header || header.type !== "session" || header.id !== target.sessionId || header.spawnedBy !== undefined))
+      throw stale();
+    if (!header) throw new Error("Invalid saved session header");
+    return { header, fileId: identity };
   } finally { await file.close(); }
 }
 
