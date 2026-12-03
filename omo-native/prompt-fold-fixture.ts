@@ -7,6 +7,7 @@ export const promptStaged = "Fixture prompt still visible";
 export const promptDone = "Fixture prompt complete";
 export const treeGap = "Tree history read pending";
 export const treePrompt = "  Text supplied by the surface\nnot the local draft  ";
+export const promptSavedId = "original-binding";
 
 export function promptEngine(scenario: PromptScenario) {
   return `#!/usr/bin/env bun
@@ -14,7 +15,7 @@ import { existsSync, watchFile, unwatchFile } from "node:fs";
 import { createInterface } from "node:readline";
 const scenario = ${JSON.stringify(scenario)};
 const sessionId = "fixture-route";
-let durable = "original-binding";
+let durable = ${JSON.stringify(promptSavedId)};
 let historyReply;
 let navigating = false;
 const send = (...frames) => process.stdout.write(frames.map(frame => JSON.stringify({ sessionId, ...frame }) + "\\n").join(""));
