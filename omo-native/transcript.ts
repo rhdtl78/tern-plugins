@@ -2,6 +2,7 @@ import type { RpcRecord } from "./rpc";
 import { evalCard } from "./eval-card";
 import { sentMessage } from "./sent-images";
 import { add, node, plain, record, string, type Op } from "./surface";
+import { ToolActivity } from "./tool-activity";
 
 function body(content: unknown): string {
   if (typeof content === "string") return plain(content);
@@ -65,30 +66,53 @@ export class Transcript {
   #blocks = new Map<number, string>();
   #tools = new Map<string, { readonly id: string; readonly name: string; args: RpcRecord; bodyId: string }>();
   #folds = new Map<string, boolean>();
+  #activity: ToolActivity;
   #active = true;
   #images = Promise.resolve();
   constructor(private readonly frame: (...ops: Op[]) => void,
     private readonly onTodo?: (phases: readonly ChecklistPhase[]) => void,
     private readonly authorIcon?: string,
-    private readonly publishImage?: (mime: string, bytes: Uint8Array) => string) {}
+    private readonly publishImage?: (mime: string, bytes: Uint8Array) => string) {
+    this.#activity = new ToolActivity(frame);
+  }
   #seenTodo = new Set<string>();
   get populated() { return this.#seq !== 0; }
-  retire() { this.#active = false; }
+  retire() { this.#active = false; this.#activity.reset(); }
+  observeIdle() { this.#activity.reset("idle"); }
+  interruptActivity() { this.#activity.reset(); }
+  provePrompt(id: string, binding: string) { return this.#activity.provePrompt(id, binding); }
+  toggleActivity(id: string) {
+    const members = this.#activity.toggle(id);
+    if (!members) return;
+    const ops: Op[] = [];
+    for (const member of members) {
+      this.#folds.set(member, false);
+      ops.push(["set", member, { collapsed: false }]);
+    }
+    this.frame(...ops);
+  }
 
   fold(id: string, collapsed: boolean) { if (this.#folds.has(id)) this.#folds.set(id, collapsed); }
   flipTools() {
-    const collapse = [...this.#folds.values()].some(folded => !folded);
+    const collapse = this.#activity.expanded ||
+      [...this.#folds].some(([id, folded]) => !folded && !this.#activity.hidden(id));
+    this.#activity.flip(collapse);
     for (const id of this.#folds.keys()) {
       this.#folds.set(id, collapse);
       this.frame(["set", id, { collapsed: collapse }]);
     }
   }
-  #tool(call: string, name: string, input: { readonly args: RpcRecord; readonly status: string; readonly result?: RpcRecord | undefined }) {
+  #tool(call: string, name: string, input: {
+    readonly args: RpcRecord; readonly status: string; readonly result?: RpcRecord | undefined;
+    readonly source?: "message_end" | "tool_execution_start" | "tool_execution_end" | undefined;
+  }) {
     if (!call) return;
     const { status, result } = input;
     const tool = this.#tools.get(call);
     if (tool && status === "pending") return;
     const id = tool?.id ?? `t${++this.#seq}`;
+    if (input.source === "tool_execution_start" && tool) this.#activity.started(id);
+    if (input.source === "tool_execution_end") this.#activity.finished(id);
     const kind = tool?.name || name;
     const args = { ...tool?.args, ...input.args };
     const collapsed = kind !== "mcp" && kind !== "todo";
@@ -106,6 +130,7 @@ export class Transcript {
         ? node(id + ".todo", "checklist", { mode: "full", phases: todo.transcript })
         : node(id + ".empty", "text", { text: "No current Todo." }));
     if (!tool) {
+      if (input.source === "tool_execution_start" || input.source === "message_end") this.#activity.created(id, input.source);
       this.#tools.set(call, { id, name, args, bodyId: output.id });
       this.#folds.set(id, collapsed);
       const target = plain(string(args.path) || string(args.command) || string(args.query));
@@ -148,6 +173,9 @@ export class Transcript {
     }, [...(avatar ? [avatar] : []), node(id + ".body", "md", { text })])));
   }
   message(m: RpcRecord) {
+    this.#message(m, false);
+  }
+  #message(m: RpcRecord, live: boolean) {
     switch (m.role) {
       case "user": {
         const message = sentMessage(`m${this.#seq + 1}`, m.content, this.publishImage);
@@ -162,7 +190,9 @@ export class Transcript {
       case "assistant": {
         this.#text(body(m.content) || plain(string(m.errorMessage)));
         if (Array.isArray(m.content)) for (const b of m.content.map(record)) {
-          if (b.type === "toolCall") this.#tool(string(b.id), string(b.name), { args: record(b.arguments), status: "pending" });
+          if (b.type === "toolCall") this.#tool(string(b.id), string(b.name), {
+            args: record(b.arguments), status: "pending", source: live ? "message_end" : undefined,
+          });
         }
         this.#assistant = ""; this.#blocks.clear(); break;
       }
@@ -170,7 +200,9 @@ export class Transcript {
         this.#tool(string(m.toolCallId), string(m.toolName), { args: {}, status: m.isError ? "error" : "done", result: m }); break;
     }
   }
-  event(e: RpcRecord) {
+  event(e: RpcRecord, live = true) {
+    if (!this.#active) return;
+    this.#activity.observe(e, live);
     switch (e.type) {
       case "message_update": {
         const b = record(e.assistantMessageEvent);
@@ -182,7 +214,7 @@ export class Transcript {
         else this.#text(part);
         break;
       }
-      case "message_end": this.message(record(e.message)); break;
+      case "message_end": this.#message(record(e.message), live); break;
       case "tool_execution_start":
       case "tool_execution_update":
       case "tool_execution_end": {
@@ -191,6 +223,7 @@ export class Transcript {
           args: record(e.args),
           status: e.type === "tool_execution_end" ? (e.isError ? "error" : "done") : "running",
           result: result ? record(result) : undefined,
+          source: live && e.type !== "tool_execution_update" ? e.type : undefined,
         });
         break;
       }

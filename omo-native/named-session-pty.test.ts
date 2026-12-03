@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { mkdir, writeFile } from "node:fs/promises";
+import { mkdir, realpath, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { exercise, withText, visible } from "./notice-pty";
 
@@ -9,7 +9,7 @@ const notice = "Buffered startup notice";
 const log = "named-wire.jsonl";
 const exited = "named-peer-exited";
 
-function peer(cwd: string, target: string, durableId: string | undefined) {
+function peer(cwd: string, expectedPath: string, durableId: string | undefined) {
   return `#!/usr/bin/env bun
 import assert from "node:assert/strict";
 import { appendFileSync, writeFileSync } from "node:fs";
@@ -20,7 +20,7 @@ for await (const line of createInterface({ input: process.stdin })) {
   const { id, type, ...fields } = JSON.parse(line);
   log(type);
   if (type === "open_session") {
-    assert.deepEqual(fields, ${JSON.stringify({ cwd, sessionPath: target, auto_title: false })});
+    assert.deepEqual(fields, ${JSON.stringify({ cwd, sessionPath: expectedPath, auto_title: false })});
   } else if (type !== "set_client_info") assert.equal(fields.sessionId, sessionId);
   const data = type === "open_session" ? { sessionId, state: ${JSON.stringify({ sessionId: durableId })} }
     : type === "get_messages" ? { messages: [{ role: "assistant", content: ${JSON.stringify(history)} }] }
@@ -74,7 +74,8 @@ test.each([
       : header + '\n{"type":"session_info","name":"Saved fixture"}\n';
     await writeFile(target, contents);
     await writeFile(join(cwd, log), "");
-    return { engine: peer(cwd, target, durableId), log,
+    const expectedPath = route === "picker" ? await realpath(target) : target;
+    return { engine: peer(cwd, expectedPath, durableId), log,
       args: route === "picker" ? ["--resume"] : ["--session", target],
       ...(!matches && !invalidFile ? { peerExitMarker: exited } : {}) };
   });

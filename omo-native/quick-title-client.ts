@@ -19,9 +19,10 @@ export class QuickTitleClient {
     this.#claim = undefined;
   }
 
-  async prompt(text: string, fields: RpcRecord) {
+  async prompt(text: string, fields: RpcRecord, beforeSend?: (id: string) => void) {
     const id = crypto.randomUUID();
     const original = Array.from(text.slice(0, 1200)).slice(0, 600).join("").trim();
+    beforeSend?.(id);
     const input = { id, text: original, admission: this.client.prompt(text, { ...fields, clientMessageId: id }) };
     this.#submission = input;
     try {

@@ -5,6 +5,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { noticeEngine, promptsFile, sessionCallsFile, type Checkpoint, type Scenario } from "./notice-fixture";
 import { record, string, surface } from "./surface";
+import { promptEngine, promptSavedId, type PromptScenario } from "./prompt-fold-fixture";
 
 type View = {
   readonly parent: string;
@@ -22,13 +23,18 @@ function apply(views: Map<string, View>, ops: unknown[]) {
   }
   for (const op of ops) {
     if (!Array.isArray(op)) continue;
-    const [verb, id, value, , child] = op;
+    const [verb, id, value, payload, child] = op;
     if (typeof id !== "string") continue;
     if (verb === "add") add(string(value), child);
     if (verb === "del") views.delete(id);
     if (verb === "set") {
       const prior = views.get(id);
       if (prior) views.set(id, { ...prior, props: { ...prior.props, ...record(value) } });
+    }
+    if (verb === "text") {
+      const prior = views.get(id);
+      if (prior) views.set(id, { ...prior, props: { ...prior.props,
+        text: value === "append" ? string(prior.props.text) + string(payload) : payload } });
     }
   }
 }
@@ -55,7 +61,7 @@ async function waitForPeerExit(cwd: string, marker: string) {
 }
 
 export async function exercise(rejectOpen: boolean, observe: (views: Views, controls: FixtureControls, ops: unknown[]) => boolean,
-  scenario: Scenario = "notice", prepare?: (cwd: string) => Promise<{
+  scenario: Scenario | PromptScenario = "notice", prepare?: (cwd: string) => Promise<{
     readonly args: readonly string[];
     readonly engine: string;
     readonly log: string;
@@ -64,16 +70,20 @@ export async function exercise(rejectOpen: boolean, observe: (views: Views, cont
   const cwd = await mkdtemp(join(tmpdir(), "omo-notice-"));
   try {
     const fixture = await prepare?.(cwd);
+    const prompt = typeof scenario === "object" ? scenario : undefined;
     const promptsPath = join(cwd, promptsFile);
     if (scenario === "clipboard") await writeFile(promptsPath, "");
-    await writeFile(join(cwd, "omo"), fixture?.engine ?? noticeEngine(rejectOpen, scenario), { mode: 0o700 });
-    const { readable, writable } = new TransformStream<Uint8Array, Uint8Array>();
+    const engine = fixture?.engine ?? (typeof scenario === "string" ? noticeEngine(rejectOpen, scenario) : promptEngine(scenario));
+    await writeFile(join(cwd, "omo"), engine, { mode: 0o700 });
+    const saved = join(cwd, "saved.jsonl");
+    if (prompt?.resume) await writeFile(saved, JSON.stringify({ type: "session", id: promptSavedId, cwd }) + "\n");
+    const { readable, writable } = new TransformStream<BufferSource, BufferSource>();
     const output = writable.getWriter();
     const path = `${cwd}:${dirname(process.execPath)}`;
     const argv = fixture ? [join(import.meta.dir, "omo-native"), ...fixture.args]
-      : [process.execPath, join(import.meta.dir, "main.ts")];
+      : [process.execPath, join(import.meta.dir, "main.ts"), ...(prompt?.resume ? ["--session", saved] : [])];
     const child = Bun.spawn(argv, {
-      cwd, env: { ...process.env, OMO_CODING_AGENT_DIR: cwd, PATH: fixture ? path : `${path}:/usr/bin:/bin` },
+      cwd, env: { ...process.env, TERN_PANE: "", OMO_CODING_AGENT_DIR: cwd, PATH: fixture ? path : `${path}:/usr/bin:/bin` },
       terminal: { data: (_terminal, bytes) => { void output.write(bytes.slice()); } },
       onExit: () => { void output.close(); },
       timeout: scenario === "clipboard" ? 6000 : 3500,
