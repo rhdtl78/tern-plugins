@@ -7,7 +7,7 @@ import { Editor, isStopKey, type SubmitMode } from "./editor";
 import { Transcript } from "./transcript";
 import omoIcon from "./omo-icon.svg" with { type: "text" };
 import { dialog } from "./dialog";
-import { resumeFields, sessionActivity } from "./session";
+import { namedSession, sessionActivity, type NamedSession } from "./session";
 import { entryRows, sessionCommand } from "./session-commands";
 import { listSavedSessions } from "./history";
 import { Picker, savedRows, selectedSession } from "./picker";
@@ -343,10 +343,10 @@ async function start(hello: RpcRecord) {
   ["focus", resume ? null : "draft"]);
   if (resume) { status = ""; openPicker("sessions"); return; }
   try {
-    await openSession(await resumeFields(args, cwd));
+    await openSession(await namedSession(args, cwd));
   } catch (e) { if (!closing) fail(e); await rpc?.close(); }
 }
-async function openSession(fields: RpcRecord, verify?: () => Promise<unknown>) {
+async function openSession(target?: NamedSession) {
     if (closing) return;
     quickTitle?.invalidate();
     const command = Bun.which("omo") ?? Bun.which(join(dirname(process.execPath), "omo")) ?? Bun.which(join(homedir(), ".bun/bin/omo"));
@@ -354,7 +354,7 @@ async function openSession(fields: RpcRecord, verify?: () => Promise<unknown>) {
     const client = rpc = new OmoRpc({ cwd, argv: [command, "--mode", "rpc", "--listen", "stdio://",
         "--extension", join(import.meta.dir, "quick-title-extension.ts")],
       env: { PATH: [process.env.PATH, dirname(process.execPath)].filter(Boolean).join(":"),
-        TERN_QUICK_TITLE_FRESH: typeof fields.sessionPath === "string" ? "0" : "1",
+        TERN_QUICK_TITLE_FRESH: target ? "0" : "1",
         // Task activity also feeds the composer when Workflow is unavailable.
         SENPI_RPC_CLIENT_CAPABILITIES: "extension_events" },
       capabilities: ["interactive_user","question","extension_events"] });
@@ -362,15 +362,17 @@ async function openSession(fields: RpcRecord, verify?: () => Promise<unknown>) {
     const pending: RpcRecord[] = [];
     const events = client.onEvent(e => {
         if (e.type === "extension_event" && e.name === "tern.quickTitle") {
-          if (!closing && rpc === client)
+          if (ready && !closing && rpc === client)
             void titles.offer(record(e.data)).catch(error => console.error("Quick title:", why(error)));
         } else if (ready) onRpc(e);
         else pending.push(e);
     });
     const limits = client.onSubscriptionLimits(e => { void quota?.event(e); });
     unsubscribe = () => { events(); limits(); };
-    const { state, sessionId } = await client.openSession({ auto_title: false, ...fields });
-    await verify?.();
+    const { state, sessionId } = await client.openSession({ auto_title: false, ...target?.fields });
+    if (target && (state.sessionId !== target.expectedId || !target.expectedId.trim()))
+      throw new Error("OmO did not confirm the saved session ID. Reopen the intended saved file");
+    await target?.verify();
     if (closing) return;
     const history = await client.getMessages();
     if (closing) return;
@@ -492,7 +494,8 @@ async function choose(p: Picker) {
   drawPicker(p);
   try {
     if (target && "path" in target) {
-      const { fields, verify } = await selectedSession(target, cwd);
+      const named = await selectedSession(target, cwd);
+      const { fields, verify } = named;
       if (closing || picker !== p) return;
       if (ready && client) {
         const { data } = await client.request("switch_session", { sessionPath: fields.sessionPath });
@@ -501,7 +504,7 @@ async function choose(p: Picker) {
         return;
       }
       removePicker(); showStatus("Opening session…");
-      try { await openSession(fields, verify); }
+      try { await openSession(named); }
       catch (e) { if (!closing) fail(e); await rpc?.close(); }
       return;
     }

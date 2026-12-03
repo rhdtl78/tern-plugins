@@ -4,7 +4,7 @@ import { dialog } from "./dialog";
 import { Editor } from "./editor";
 import { InputStream, packets, type Op } from "./surface";
 import { Transcript } from "./transcript";
-import { resumeFields, sessionActivity } from "./session";
+import { namedSession, sessionActivity } from "./session";
 import { mkdtemp, mkdir, symlink, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -23,12 +23,12 @@ test("resume keeps the saved cwd, accepts aliases and refuses a different pane d
   try {
     const saved = join(dir,"project"), alias = join(dir,"alias"), path = join(dir,"staged.jsonl");
     await mkdir(saved); await symlink(saved, alias);
-    await Bun.write(path, JSON.stringify({ type: "session", cwd: alias }) + "\n");
+    await Bun.write(path, JSON.stringify({ type: "session", id: "saved", cwd: alias }) + "\n");
     const args = ["--session", path];
-    expect(await resumeFields(args, saved)).toEqual({ sessionPath: path, cwd: alias });
-    await expect(resumeFields(args, dir)).rejects.toThrow("Session belongs to");
+    expect((await namedSession(args, saved))?.fields).toEqual({ sessionPath: path, cwd: alias });
+    await expect(namedSession(args, dir)).rejects.toThrow("Session belongs to");
     await Bun.write(path, "not a session\n");
-    await expect(resumeFields(args, dir)).rejects.toThrow("Invalid saved session header");
+    await expect(namedSession(args, dir)).rejects.toThrow("Invalid saved session header");
   } finally { await rm(dir, { recursive: true, force: true }); }
 });
 

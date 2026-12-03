@@ -1,7 +1,14 @@
 import { realpath } from "node:fs/promises";
 import { isAbsolute } from "node:path";
-import { record, string } from "./surface";
+import { string } from "./surface";
 import type { RpcRecord } from "./rpc";
+import { boundHeader } from "./history";
+
+export type NamedSession = {
+  readonly fields: { readonly sessionPath: string; readonly cwd: string };
+  readonly expectedId: string;
+  readonly verify: () => Promise<unknown>;
+};
 
 export function sessionActivity(type: unknown): boolean | undefined {
   switch (type) {
@@ -12,18 +19,26 @@ export function sessionActivity(type: unknown): boolean | undefined {
   }
 }
 
-export async function resumeFields(args: readonly string[], cwd: string) {
-  if (!args.length) return {};
+export async function namedSession(args: readonly string[], cwd: string): Promise<NamedSession | undefined> {
+  if (!args.length) return;
   const path = args[1];
   if (args.length !== 2 || args[0] !== "--session" || !path || !isAbsolute(path))
     throw new Error("Expected --session /absolute/session.jsonl");
-  // Read only the JSONL header, not the conversation history.
-  const first = await Bun.file(path).slice(0, 65536).text();
-  const line = first.split("\n", 1)[0] ?? "";
-  let header;
-  try { header = record(JSON.parse(line)); }
-  catch (e) { if (!(e instanceof SyntaxError)) throw e; throw new Error("Invalid saved session header"); }
-  return resumeHeaderFields(path, cwd, header);
+  const canonical = await realpath(path);
+  const { header, fileId } = await boundHeader(canonical);
+  const fields = await resumeHeaderFields(path, cwd, header);
+  const expectedId = string(header.id);
+  if (!expectedId.trim()) throw new Error("Saved session has no durable ID");
+  const checkPath = async () => {
+    if (await realpath(path) !== canonical) throw new Error("Saved session path changed. Reopen the intended file");
+  };
+  await checkPath();
+  return { fields, expectedId, verify: async () => {
+    const { header: current, fileId: currentId } = await boundHeader(canonical);
+    if (currentId !== fileId || current.id !== expectedId) throw new Error("Saved session changed. Reopen the intended file");
+    await resumeHeaderFields(path, cwd, current);
+    await checkPath();
+  } };
 }
 
 export async function resumeHeaderFields(path: string, cwd: string, header: RpcRecord) {
