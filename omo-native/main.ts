@@ -165,6 +165,7 @@ function notify(text: string, tone: "info" | "error" = "info") {
 }
 function fail(e: unknown) {
   quickTitle?.invalidate();
+  transcript?.interruptActivity();
   sessionTitle.observe(undefined);
   ready = false; busy = false; settings.invalidate();
   composerMode.clear();
@@ -237,10 +238,13 @@ async function answer(fields: RpcRecord) {
     notify(`Answer not accepted: ${why(e)}`, "error");
   }
 }
-function onRpc(e: RpcRecord) {
+let transcriptRebuilds = 0;
+function onRpc(e: RpcRecord, liveEvent = true) {
   if (closing) return;
+  const observeActivity = liveEvent && transcriptRebuilds === 0;
   if (e.type === "session_info_changed") { sessionTitle.observe(e.name); return; }
   if (e.type === "session_replaced") {
+    transcript.interruptActivity();
     quickTitle?.invalidate();
     sessionTitle.observe(e.sessionName);
   }
@@ -263,6 +267,7 @@ function onRpc(e: RpcRecord) {
   composerMode.observe(e);
   const active = sessionActivity(e.type);
   if (active !== undefined) {
+    transcript.event(e, observeActivity);
     activity++;
     if (!active) { void workflow.refreshPlan(); void workflow.refreshUsage(); }
     if (active) removePicker();
@@ -281,7 +286,7 @@ function onRpc(e: RpcRecord) {
       if (id && ask?.requestId !== id) waiting.set(id, e);
       nextDialog(); return;
     }
-    default: transcript.event(e);
+    default: transcript.event(e, observeActivity);
   }
   if (welcome && transcript.populated) refresh();
 }
@@ -291,8 +296,11 @@ const welcomeCard = () => node("welcome", "card", { role: "omp.welcome" }, [
 ]);
 function makeTranscript() {
   return new Transcript((...ops) => {
-    for (const [verb, id, parent] of ops)
-      if (verb === "add" && parent === "main" && typeof id === "string") transcriptNodes.add(id);
+    for (const [verb, id, parent] of ops) {
+      if (typeof id !== "string") continue;
+      if (verb === "add" && parent === "main") transcriptNodes.add(id);
+      if (verb === "del") transcriptNodes.delete(id);
+    }
     frame(...ops);
   }, phases => workflow.todo(phases), authorIcon, previews ? (mime, bytes) => screen.blob(mime, bytes) : undefined);
 }
@@ -377,7 +385,10 @@ async function openSession(fields: RpcRecord, verify?: () => Promise<unknown>) {
     sessionTitle.observe(state.sessionName);
     ownSession(client, sessionId, state, history);
     if (Array.isArray(state.pendingQuestions)) for (const q of state.pendingQuestions) onRpc({ ...record(q), type: "extension_ui_request", method: "question" });
-    pending.forEach(onRpc);
+    for (const event of pending) onRpc(event, false);
+    // Only a fresh, empty binding can bootstrap idle without a live idle edge.
+    if (pending.every(event => event.type === "session_opened") && typeof fields.sessionPath !== "string" &&
+        state.isStreaming === false && history.length === 0) transcript.observeIdle();
     void client.exited.then(exit => {
         titles.invalidate();
         if (!closing && rpc === client) fail(`RPC exited (${exit.signal ?? exit.code})`);
@@ -445,6 +456,12 @@ async function restoreAfterChange(client: OmoRpc, text: string, replaced: boolea
     await client.close();
   }
 }
+async function withTranscriptRebuild(change: () => Promise<void>) {
+  transcriptRebuilds++;
+  transcript.interruptActivity();
+  try { await change(); }
+  finally { transcriptRebuilds--; }
+}
 function removePicker() {
   if (!picker) return;
   frame(...(picker instanceof SettingsPicker ? picker.remove() : [["del", picker.id]]),
@@ -495,8 +512,10 @@ async function choose(p: Picker) {
       const { fields, verify } = await selectedSession(target, cwd);
       if (closing || picker !== p) return;
       if (ready && client) {
-        const { data } = await client.request("switch_session", { sessionPath: fields.sessionPath });
-        if (record(data).cancelled !== true) await restoreAfterChange(client, "", true, verify);
+        await withTranscriptRebuild(async () => {
+          const { data } = await client.request("switch_session", { sessionPath: fields.sessionPath });
+          if (record(data).cancelled !== true) await restoreAfterChange(client, "", true, verify);
+        });
         if (p === picker) { removePicker(); refresh(); }
         return;
       }
@@ -511,9 +530,11 @@ async function choose(p: Picker) {
       draft.reset(""); notify("Session renamed.");
     } else if (target && "entryId" in target) {
       const fork = p.kind === "fork";
-      const reply = record((await client.request(fork ? "fork" : "navigate_tree", target)).data);
-      if (reply.cancelled !== true && reply.outcome !== "cancelled")
-        await restoreAfterChange(client, string(fork ? reply.text : reply.editorText), fork);
+      await withTranscriptRebuild(async () => {
+        const reply = record((await client.request(fork ? "fork" : "navigate_tree", target)).data);
+        if (reply.cancelled !== true && reply.outcome !== "cancelled")
+          await restoreAfterChange(client, string(fork ? reply.text : reply.editorText), fork);
+      });
     } else if (target && !p.choice?.current) {
       await settings.apply(client, target);
     }
@@ -579,8 +600,10 @@ async function runSessionCommand(command: NonNullable<ReturnType<typeof sessionC
       await client.request("set_session_name", { name: argument });
       notify("Session renamed."); if (draft.revision === draftRevision) draft.reset("");
     } else {
-      const { data } = await client.request(name === "new" ? "new_session" : "clone");
-      if (record(data).cancelled !== true) await restoreAfterChange(client, "", true);
+      await withTranscriptRebuild(async () => {
+        const { data } = await client.request(name === "new" ? "new_session" : "clone");
+        if (record(data).cancelled !== true) await restoreAfterChange(client, "", true);
+      });
     }
   } catch (error) { notify(why(error), "error"); }
   finally { submitting = false; if (!closing) refresh(); }
@@ -646,6 +669,7 @@ async function stop() {
   if (ask) return answer({ cancelled: true });
   if (!rpc || !busy || stopping) return;
   quickTitle?.invalidate();
+  transcript.interruptActivity();
   const startedAt = activity;
   stopping = true;
   showStatus("Stopping…");
@@ -751,6 +775,7 @@ function handle(i: Input) {
         }
         return;
       case "action":
+        if (e.act === "toggle-tool-activity") { transcript.toggleActivity(string(e.id)); return; }
         if (e.id === "model" && e.act === "settings") { openPicker("settings"); return; }
         if (e.act === "remove-attachment" && typeof e.id === "string" && e.id.endsWith(".remove") &&
             !ask && !submitting && attachments.delete(e.id.slice(0, -7))) {
