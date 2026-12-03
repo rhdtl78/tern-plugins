@@ -239,18 +239,23 @@ async function answer(fields: RpcRecord) {
   }
 }
 let transcriptRebuilds = 0;
+let durableBinding = "";
 function onRpc(e: RpcRecord, liveEvent = true) {
   if (closing) return;
   const observeActivity = liveEvent && transcriptRebuilds === 0;
   if (e.type === "session_info_changed") { sessionTitle.observe(e.name); return; }
   if (e.type === "session_replaced") {
     transcript.interruptActivity();
+    durableBinding = string(e.durableSessionId);
     quickTitle?.invalidate();
     sessionTitle.observe(e.sessionName);
   }
   if (e.type === "commands_changed") { slash.changed(e.sessionId, e.commands); return; }
   if (e.type === "session_closed") { fail("OmO session closed"); return; }
-  if (e.type === "queue_update") { showPending(e.ordered); return; }
+  if (e.type === "queue_update") {
+    transcript.event(e, observeActivity);
+    showPending(e.ordered); return;
+  }
   void quota?.event(e);
   if (ready && rpc && !settings.applying &&
       (e.type === "model_changed" || e.type === "thinking_level_changed" || e.type === "service_tier_changed")) {
@@ -397,6 +402,7 @@ async function openSession(fields: RpcRecord, verify?: () => Promise<unknown>) {
 }
 function ownSession(client: OmoRpc, sessionId: string, state: RpcRecord, history: readonly RpcRecord[]) {
     const owner = string(state.sessionId);
+    durableBinding = owner;
     if (workflowAvailable) workflow.bind(client, owner, string(state.cwd) || cwd);
     if (owner) {
       const projection = background = new ActivityProjection(sessionId, owner);
@@ -635,9 +641,13 @@ async function submit(mode: SubmitMode, supplied?: string) {
   if (supplied === undefined || supplied === editor.text) editor.reset("");
   if (mode === "prompt") { busy = true; showStatus(""); }
   else refresh();
+  let prove: ((reply?: RpcRecord) => void) | undefined;
   try {
     if (mode === "prompt") {
-      const reply = await (quickTitle?.prompt(text, fields) ?? rpc.prompt(text, fields));
+      const reply = await (quickTitle?.prompt(text, fields, id => {
+        if (!transcriptRebuilds) prove = transcript.provePrompt(id, durableBinding);
+      }) ?? rpc.prompt(text, fields));
+      prove?.(reply);
       // A slash command may finish inside an extension without any agent_idle.
       if (record(reply.data).disposition === "handled") {
         void workflow.refreshPlan();
@@ -654,6 +664,7 @@ async function submit(mode: SubmitMode, supplied?: string) {
     for (const id of attachments.keys()) frame(["del", id]);
     attachments.clear(); attachmentError = "";
   } catch (e) {
+    prove?.();
     if (mode === "prompt" && startedAt === activity) { busy = false; status = ""; composerMode.clear(); }
     // A dialog may have taken the editor while admission was pending.
     const newer = draft.text;

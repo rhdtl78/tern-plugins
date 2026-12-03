@@ -11,10 +11,16 @@ const closed = { type: "agent_settled", reason: "session_closed" };
 const message = (role: string, content: string, stopReason?: string) =>
   ({ type: "message_end", message: { role, content, stopReason } });
 const invoke = (toolCallId: string) => [
-  { type: "message_end", message: { role: "assistant", content: [{ type: "toolCall", id: toolCallId, name: "mcp" }] } },
+  { type: "message_end", message: { role: "assistant", content: [{ type: "toolCall", id: toolCallId, name: "mcp",
+    arguments: { query: toolCallId } }] } },
   { type: "tool_execution_start", toolCallId, toolName: "mcp", args: { query: toolCallId } },
-  { type: "tool_execution_end", toolCallId, toolName: "mcp", result: { content: toolCallId } },
+  { type: "tool_execution_end", toolCallId, toolName: "mcp", args: { query: toolCallId }, result: { content: toolCallId } },
 ] as const;
+
+function restoreTool(transcript: Transcript, target: string) {
+  transcript.message(invoke(target)[0].message);
+  transcript.message({ role: "toolResult", toolCallId: target, toolName: "mcp", content: "restored" });
+}
 
 function surface() {
   const rows = new Map<string, { readonly kind: unknown; readonly props: RpcRecord; readonly children: readonly unknown[] }>();
@@ -32,19 +38,20 @@ function surface() {
   });
   const live = (...events: RpcRecord[]) => events.forEach(e => transcript.event(e));
   const shown = (kind: string) => [...rows].filter(([, row]) => row.kind === kind && row.props.hidden !== true);
-  return { transcript, live, shown, rows };
+  const targets = () => shown("tool").map(([, row]) => row.props.target);
+  return { transcript, live, shown, rows, targets };
 }
 
 test("quiet live settlement hides only tool cards, not user, length, or queued replies", () => {
-  const { live, shown } = surface();
+  const { live, shown, targets } = surface();
   live(idle, start, message("user", "first"), ...invoke("first-tool"), ...invoke("second-tool"),
     message("assistant", "length reply", "length"), message("user", "queued"),
     message("assistant", "queued reply", "stop"), end, settled);
 
-  expect(shown("tool").map(([id]) => id)).toEqual(["t2", "t3"]);
+  expect(targets()).toEqual(["first-tool", "second-tool"]);
   live(idle);
 
-  expect(shown("tool").map(([id]) => id)).toEqual([]);
+  expect(targets()).toEqual([]);
   expect(shown("button")).toHaveLength(1);
   expect(shown("message").map(([, row]) => row.children.map(child => record(record(child).p).text))).toEqual([
     ["first"], ["length reply"], ["queued"], ["queued reply"],
@@ -66,14 +73,14 @@ test.each([
   expect([...rows.values()].filter(row => row.kind === "button")).toEqual([]);
 });
 
-test("a message starting after settlement keeps t1 visible and removes the disclosure", () => {
-  const { live, shown, rows } = surface();
+test("a message starting after settlement keeps the tool visible and removes the disclosure", () => {
+  const { live, targets, rows } = surface();
   const [, toolStart, toolEnd] = invoke("original");
   live(idle, start, toolStart, toolEnd, end, settled);
 
   live({ type: "message_start", message: { role: "assistant", content: [] } }, idle);
 
-  expect(shown("tool").map(([id]) => id)).toEqual(["t1"]);
+  expect(targets()).toEqual(["original"]);
   expect([...rows.values()].filter(row => row.kind === "button")).toEqual([]);
 });
 
@@ -89,61 +96,61 @@ test("a witnessed retry keeps tools visible until uninterrupted settlement and i
 });
 
 test("buffered lifecycle does not establish a live boundary or enroll an existing card", () => {
-  const { transcript, live, shown, rows } = surface();
+  const { transcript, live, targets, rows } = surface();
   for (const event of [idle, start, ...invoke("buffered"), end, settled, idle]) transcript.event(event, false);
   live(start, ...invoke("unwitnessed"), end, settled, idle);
   live(start, ...invoke("buffered"), ...invoke("owned"), end, settled, idle);
 
-  expect(shown("tool").map(([id]) => id)).toEqual(["t1", "t2"]);
+  expect(targets()).toEqual(["buffered", "unwitnessed"]);
   expect([...rows.values()].filter(row => row.kind === "button")).toHaveLength(1);
 });
 
 test("interrupting a rebuild removes the transient disclosure and leaves tools visible", () => {
-  const { transcript, live, shown, rows } = surface();
+  const { transcript, live, targets, rows } = surface();
   live(idle, start, ...invoke("old"), end, settled);
   transcript.interruptActivity();
   live(idle);
-  expect(shown("tool").map(([id]) => id)).toEqual(["t1"]);
+  expect(targets()).toEqual(["old"]);
   expect([...rows.values()].filter(row => row.kind === "button")).toEqual([]);
 
   transcript.retire();
   live(idle, start, ...invoke("retired"), end, settled, idle);
-  expect(shown("tool").map(([id]) => id)).toEqual(["t1"]);
+  expect(targets()).toEqual(["old"]);
 });
 
 test("later settlement preserves an earlier open disclosure and global fold stays reversible", () => {
-  const { transcript, live, shown } = surface();
-  transcript.message({ role: "toolResult", toolCallId: "adjacent", toolName: "mcp", content: "restored" });
+  const { transcript, live, shown, targets } = surface();
+  restoreTool(transcript, "adjacent");
   live(idle, start, ...invoke("earlier"), ...invoke("also earlier"), end, settled, idle);
-  const first = shown("button")[0]?.[0] ?? "";
+  const first = shown("button").find(([, row]) => record(row.props.actions).click === "toggle-tool-activity")?.[0] ?? "";
   transcript.toggleActivity(first);
   live(start, ...invoke("later"), end, settled, idle);
 
-  expect(shown("tool").map(([id]) => id)).toEqual(["t1", "t2", "t3"]);
-  expect(shown("button").map(([id]) => id)).toEqual([first, "activity-t4"]);
+  expect(targets()).toEqual(["adjacent", "earlier", "also earlier"]);
+  expect(shown("button").filter(([, row]) => record(row.props.actions).click === "toggle-tool-activity")).toHaveLength(2);
   transcript.flipTools();
-  expect(shown("tool").map(([id, row]) => [id, row.props.collapsed])).toEqual([["t1", true]]);
+  expect(shown("tool").map(([, row]) => [row.props.target, row.props.collapsed])).toEqual([["adjacent", true]]);
   transcript.flipTools();
-  expect(shown("tool").map(([id, row]) => [id, row.props.collapsed])).toEqual([
-    ["t1", false], ["t2", false], ["t3", false], ["t4", false],
+  expect(shown("tool").map(([, row]) => [row.props.target, row.props.collapsed])).toEqual([
+    ["adjacent", false], ["earlier", false], ["also earlier", false], ["later", false],
   ]);
 });
 
 test("reusing a previously folded call reveals its old card without enrolling it again", () => {
-  const { live, shown, rows } = surface();
+  const { live, shown, targets, rows } = surface();
   live(idle, start, ...invoke("reuse"), end, settled, idle);
   expect(shown("tool")).toHaveLength(0);
 
   live(start, ...invoke("reuse"), ...invoke("new"), end, settled, idle);
-  expect(shown("tool").map(([id]) => id)).toEqual(["t1"]);
+  expect(targets()).toEqual(["reuse"]);
   expect([...rows.values()].filter(row => row.kind === "button")).toHaveLength(1);
 });
 
 test("a reused history call and an execution result without a live start stay visible", () => {
-  const { transcript, live, shown } = surface();
-  transcript.message({ role: "toolResult", toolCallId: "history", toolName: "mcp", content: "restored" });
+  const { transcript, live, shown, targets } = surface();
+  restoreTool(transcript, "history");
   live(idle, start, ...invoke("history"), ...invoke("new"), invoke("orphan")[2], end, settled, idle);
 
-  expect(shown("tool").map(([id]) => id)).toEqual(["t1", "t3"]);
+  expect(targets()).toEqual(["history", "orphan"]);
   expect(shown("button")).toHaveLength(1);
 });

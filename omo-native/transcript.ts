@@ -80,7 +80,17 @@ export class Transcript {
   retire() { this.#active = false; this.#activity.reset(); }
   observeIdle() { this.#activity.reset("idle"); }
   interruptActivity() { this.#activity.reset(); }
-  toggleActivity(id: string) { this.#activity.toggle(id); }
+  provePrompt(id: string, binding: string) { return this.#activity.provePrompt(id, binding); }
+  toggleActivity(id: string) {
+    const members = this.#activity.toggle(id);
+    if (!members) return;
+    const ops: Op[] = [];
+    for (const member of members) {
+      this.#folds.set(member, false);
+      ops.push(["set", member, { collapsed: false }]);
+    }
+    this.frame(...ops);
+  }
 
   fold(id: string, collapsed: boolean) { if (this.#folds.has(id)) this.#folds.set(id, collapsed); }
   flipTools() {
