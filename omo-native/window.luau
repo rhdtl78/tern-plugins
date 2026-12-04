@@ -1,22 +1,52 @@
 --!strict
 
+local localCommand = "'" .. tern.plugin.dir:gsub("'", "'\"'\"'") .. "'/omo-native"
+
 -- Tern groups OMO under "agent"; register by executable to leave other agents alone.
 tern.chrome.program_icon("omo-native", "puzzle")
 
 local owned: { [number]: boolean } = {}
+-- Only local palette launches in this window VM; reload/reattach starts fresh.
+local localIcons: { [number]: boolean } = {}
+
+local function refreshLocalIcons()
+    local cards = {}
+    for pane in localIcons do
+        -- Remote renderer pane IDs are host-tagged; local IDs are unchanged in Lua.
+        table.insert(cards, (':is(.tn-face, .tn-dk-c)[data-pane="%.0f"]'):format(pane))
+    end
+    if #cards == 0 then
+        tern.css("local-omo-icons", "")
+        return
+    end
+    table.sort(cards)
+    local targets = ":is(" .. table.concat(cards, ", ") .. ")"
+    tern.css("local-omo-icons", targets .. [[ {
+        background-image: url(omo-icon.svg);
+        background-position: center;
+        background-repeat: no-repeat;
+        background-size: contain;
+    }
+    ]] .. targets .. [[ > :is(svg, .tn-dk-g) { visibility: hidden; }
+    ]])
+end
 
 local function launch(id: string, title: string, args: string)
     tern.command({ id = id, title = title, run = function(cx)
         local focused = cx.session:focused()
         local pane = if focused then cx.session:pane(focused) else nil
         local cwd = if pane and (pane.kind == "terminal" or pane.kind == "agent") then pane.cwd else nil
+        local isLocal = cx.hosts:current().kind == "local"
         local launched = cx.layout:new_tab({
-            -- Tern identifies the launcher here; the host spawn hook resolves its path.
-            command = "omo-native" .. args,
+            command = (if isLocal then localCommand else "omo-native") .. args,
             cwd = if cwd ~= "" then cwd else nil,
         })
         if launched then
             owned[launched] = true
+            if isLocal then
+                localIcons[launched] = true
+                refreshLocalIcons()
+            end
         end
     end })
 end
@@ -52,6 +82,10 @@ end
 local sized: { [number]: boolean } = {}
 tern.on("pane_closed", function(ev)
     sized[ev.pane] = nil
+    if localIcons[ev.pane] then
+        localIcons[ev.pane] = nil
+        refreshLocalIcons()
+    end
 end)
 
 tern.command({
