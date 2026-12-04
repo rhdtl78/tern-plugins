@@ -7,28 +7,65 @@ import { createHash } from "node:crypto";
 import { add, InputStream, node, record, Surface, surface, type Input, type Op } from "./surface";
 import { workflowGraphMinWidth, type graph } from "./workflow";
 
+type WorkflowFrame = (...ops: Op[]) => void;
+
+export function workflowStartup(onReady: (send: WorkflowFrame) => void, onFailure: (code: number | null) => void) {
+  let child: WorkflowFrame | undefined;
+  let splitAccepted = false;
+  let settled = false;
+  function commit() {
+    if (settled || !child || !splitAccepted) return;
+    settled = true;
+    onReady(child);
+  }
+  return {
+    ready(send: WorkflowFrame) {
+      if (settled || child) return;
+      child = send;
+      commit();
+    },
+    splitExited(code: number | null) {
+      if (settled) return;
+      if (code !== 0) { settled = true; onFailure(code); return; }
+      splitAccepted = true;
+      commit();
+    },
+    cancel() { settled = true; },
+  };
+}
+
 /** The daemon launches the companion by argv. Only this chat's private socket carries its view. */
 export async function launchWorkflowPane(tern: string, pane: string, token: string, signal: AbortSignal, onInput: (input: Input) => void,
-  onReady: (frame: (...ops: Op[]) => void) => void, onClose: () => void) {
+  onReady: (frame: WorkflowFrame) => void) {
   const dir = await mkdtemp(join(tmpdir(), "tern-workflow-"));
   const path = join(dir, "view.sock");
   let active: Socket | undefined;
   let ready = false;
+  let committed = false;
   let done = false;
   let launch: ReturnType<typeof Bun.spawn> | undefined;
   const lifetime = Promise.withResolvers<void>();
+  const disconnected = () => new Error("Workflow companion disconnected before startup completed.");
+  const startup = workflowStartup(send => {
+    if (active?.destroyed) { finish(disconnected()); return; }
+    committed = true;
+    clearTimeout(timeout);
+    onReady(send);
+  }, code => finish(new Error(code === null ? "Workflow split was terminated." : `Workflow split exited with code ${code}.`)));
   const sockets = new Set<Socket>();
   const server = createServer(socket => {
     sockets.add(socket);
     socket.on("error", () => socket.destroy());
-    socket.on("close", () => { sockets.delete(socket); if (socket === active) finish(); });
+    socket.on("close", () => {
+      sockets.delete(socket);
+      if (socket === active) finish(committed ? undefined : disconnected());
+    });
     const lines = createInterface({ input: socket, crlfDelay: Infinity });
     lines.on("line", line => {
       if (done || line.length > 65536) { socket.destroy(); return; }
       if (socket !== active) {
         if (active || line !== token) { socket.destroy(); return; }
         active = socket;
-        clearTimeout(timeout);
         socket.write(JSON.stringify({ authenticated: true,
           daemon: process.env.TERN_DAEMON_SOCKET, config: process.env.TERN_CONFIG_DIR }) + "\n");
         return;
@@ -36,7 +73,7 @@ export async function launchWorkflowPane(tern: string, pane: string, token: stri
       if (!ready) {
         if (line !== "ready") { socket.destroy(); return; }
         ready = true;
-        onReady((...ops) => { if (!done && active === socket) socket.write(JSON.stringify(ops) + "\n"); });
+        startup.ready((...ops) => { if (!done && active === socket) socket.write(JSON.stringify(ops) + "\n"); });
         return;
       }
       let value: unknown;
@@ -51,29 +88,36 @@ export async function launchWorkflowPane(tern: string, pane: string, token: stri
       }
     });
   });
-  const timer = () => finish();
-  const timeout = setTimeout(timer, 5000);
-  function finish() {
+  // Bound both the split request and the child's handshake and reveal.
+  const timeout = setTimeout(() => finish(new Error("Workflow startup timed out.")), 12000);
+  const abort = () => finish();
+  function finish(error?: unknown) {
     if (done) return;
     done = true;
+    startup.cancel();
     clearTimeout(timeout);
-    signal.removeEventListener("abort", finish);
+    signal.removeEventListener("abort", abort);
     for (const socket of sockets) socket.destroy();
     launch?.kill();
     server.close(() => {
-      void Promise.resolve(launch?.exited).then(() => rm(dir, { force: true, recursive: true }))
-        .then(() => { onClose(); lifetime.resolve(); }, error => { onClose(); lifetime.reject(error); });
+      void Promise.resolve(launch?.exited).finally(() => rm(dir, { force: true, recursive: true }))
+        .then(() => {
+          if (error === undefined) lifetime.resolve();
+          else lifetime.reject(error);
+        }, cleanupError => lifetime.reject(error ?? cleanupError));
     });
   }
-  signal.addEventListener("abort", finish, { once: true });
-  if (signal.aborted) { finish(); return lifetime.promise; }
+  signal.addEventListener("abort", abort, { once: true });
+  if (signal.aborted) { abort(); return lifetime.promise; }
   server.once("error", finish);
   server.listen(path, () => {
     if (done) { server.close(); return; }
-    launch = Bun.spawn([tern, "split", pane, "right", "--", process.execPath,
-      process.argv[1] ?? "", "--workflow-pane", path, token, pane, `w${process.env.TERN_WINDOW_KEY ?? ""}`, tern],
-    { stdin: "ignore", stdout: "ignore", stderr: "ignore", timeout: 4500 });
-    void launch.exited.then(code => { if (code !== 0) finish(); });
+    try {
+      launch = Bun.spawn([tern, "split", pane, "right", "--", process.execPath,
+        process.argv[1] ?? "", "--workflow-pane", path, token, pane, `w${process.env.TERN_WINDOW_KEY ?? ""}`, tern],
+      { stdin: "ignore", stdout: "ignore", stderr: "ignore", timeout: 4500 });
+      void launch.exited.then(startup.splitExited, finish);
+    } catch (error) { finish(error); }
   });
   return lifetime.promise;
 }
@@ -194,8 +238,6 @@ export function workflowCompanion(path: string, token: string, chat: string, win
          [data-role='workflow-meta'] { color: var(--t2); font-size: .875em; line-height: 1.2; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
          .sf-button[data-role^='workflow-'][aria-pressed='true'] { border-color: var(--t2); }
          [data-role='workflow-meta']:last-child::before { content: '• '; color: var(--wf-state); }
-         [data-id='workflow-controls'] { width: 100%; align-items: center; }
-         [data-id='workflow-controls'] { justify-content: space-between; }
          [data-id='workflow'] { min-height: 0; overflow-y: auto; }
          [data-role='workflow-bar'] { background: var(--raise); border-top: 1px solid var(--l2); border-bottom: 1px solid var(--l2); border-left: .22em solid var(--accent); align-items: center; min-width: 0; }
          [data-role='workflow-activity-group'] { min-width: 0; padding-inline: .5em; }
@@ -214,11 +256,8 @@ export function workflowCompanion(path: string, token: string, chat: string, win
       ])));
       const reveal = () => {
         if (!socket || socket.destroyed) return;
-        screen.frame(["del", marker], add("main", node("workflow-controls", "row", { gap: "sm" }, [
-          node("workflow-title", "text", { spans: [{ t: "Workflow", s: "strong" }], grow: 1 }),
-          node("workflow-close", "button", { text: "×", aria: "Close workflow", title: "Close workflow",
-            variant: "quiet", actions: { click: "close" } }),
-        ])));
+        screen.frame(["del", marker],
+          add("main", node("workflow-title", "text", { spans: [{ t: "Workflow", s: "strong" }] })));
         ready = true;
         socket.write("ready\n");
         if (viewport) socket.write(JSON.stringify(viewport) + "\n");

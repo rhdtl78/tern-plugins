@@ -253,7 +253,26 @@ still navigate the menu.
 
 ### View the workflow
 
-Click **Workflow** or press **Ctrl+G** to open a read-only split to the right of the chat. You can also choose **OMO: Toggle Workflow** from the command palette when a local chat launched by the plugin has focus. The split starts closed and follows only the chat that opened it. When the window has room, Workflow targets an initial width of 420 px. Drag the divider to change its width. Switch pages with the top **DAG** and **Plan** tabs. Use the top **×** or press **Escape** in the split to dismiss it without sending or clearing your draft.
+Click **Workflow** or press **Ctrl+G** to open a read-only split to the right of the chat. You can also choose **OMO: Toggle Workflow** from the command palette when a local chat launched by the plugin has focus. The split starts closed and follows only the chat that opened it. When the window has room, Workflow targets an initial width of 420 px. Drag the divider to change its width. Switch pages with the top **DAG** and **Plan** tabs. Use Tern’s pane close control or press **Escape** in the split to dismiss it without sending or clearing your draft.
+
+In a chat whose composer offers **Workflow**, submit `/workflow` on its own
+with **Enter** or the footer **Send** button to toggle the split locally. It
+neither sends nor queues a message. If you explicitly highlight an
+autocomplete row with the arrow keys, Enter selects that row rather than
+running the typed command. Selecting the local `/workflow` row toggles
+without replacing the draft or moving its caret.
+
+On opening, the chat marks Workflow open, focuses the companion, and clears
+an unchanged direct command draft only after the split request succeeds and
+the authenticated companion reports ready. Another `/workflow` while the
+split is opening or closing leaves the draft alone. A direct closing command
+can clear its matching draft when the chat accepts the close request.
+
+Use the command from an idle composer with no attachments, pending paste,
+question, or picker. Pasting the text alone doesn't run it. Arguments or line
+breaks show a hint and leave the draft in place. Paths such as `/workflow/file`
+follow normal message handling. The palette command is not available from
+inside the Workflow split.
 
 - **DAG** groups each dependent node with its prerequisites. If the session has multiple runs, choose one from the dropdown. Click a card to inspect its state, attempts, measured runtime, routing, and any safe blocking reason. A successful node can show a short plain-text result. An agent's configured model does not identify which model ran. Click the selected card again or use **×** to close its details. Use **Predecessor** or **Successor** to follow an edge, or **←** and **→** to move in list order. A narrow pane or renderer without graph support shows all nodes as selectable rows. The **Background activity** section lists supported session-owned agents, shell jobs, and monitors separately from the DAG.
 - **Plan** shows the current session's Todo. If OmO associates a `/ulw-execute` plan with this session, **Open** opens that Markdown file in a Tern tab. The link appears again when you resume the same session. There is no manual link setup.

@@ -8,7 +8,7 @@ import { Transcript } from "./transcript";
 import omoIcon from "./omo-icon.svg" with { type: "text" };
 import { dialog } from "./dialog";
 import { namedSession, sessionActivity, type NamedSession } from "./session";
-import { entryRows, sessionCommand } from "./session-commands";
+import { entryRows, sessionCommand, workflowCommand } from "./session-commands";
 import { listSavedSessions } from "./history";
 import { Picker, savedRows, selectedSession } from "./picker";
 import { modelSettingsKey, SessionSettings, settingsCss, settingsNode } from "./model-settings";
@@ -125,7 +125,7 @@ function refresh() {
     ["set", "composer-mode", { role: border ?? "normal" }],
     ["set", "attachments", { hidden: !!ask || !attachments.size }],
     ["set", "attachment-error", { hidden: !!ask || !reason, text: reason ?? "" }],
-    ["set", "send", { hidden: !canSend && !ask?.typed }],
+    ["set", "send", { hidden: !canSend }],
     ["set", "model", { attrs: {
       "aria-disabled": String(!canSend && !(picker instanceof SettingsPicker && !picker.applying)),
     } }],
@@ -217,12 +217,16 @@ function nextDialog() {
     notify(`Cannot display ${string(req.method)} in this surface; cancelling.`, "error");
     void answer({ cancelled: true }); return;
   }
-  frame(add("dialogs", ask.view), ["focus", ask.typed ? "draft" : null]); refresh();
+  frame(add("dialogs", ask.view),
+    ...(ask.typed ? [add("footer", node(`${ask.id}.send`, "button", {
+      icon: "arrow-up", title: "Send answer (Enter)", aria: "Send answer", actions: { click: "answer-typed" },
+    }))] : []), ["focus", ask.typed ? "draft" : null]);
+  refresh();
 }
 function dismiss(id: string) {
   waiting.delete(id);
   if (ask?.requestId !== id) return;
-  if (ask.supported) frame(["del", ask.id]);
+  if (ask.supported) frame(["del", ask.id], ...(ask.typed ? [["del", `${ask.id}.send`]] : []));
   ask = undefined; answering = false;
   editor = draft; frame(["focus", "draft"]); nextDialog(); refresh();
 }
@@ -237,6 +241,10 @@ async function answer(fields: RpcRecord) {
     if (e instanceof RpcCommandError && /already_resolved|unknown_extension_ui_request/.test(e.message)) dismiss(current.requestId);
     notify(`Answer not accepted: ${why(e)}`, "error");
   }
+}
+function answerTyped() {
+  const text = editor.text;
+  if (ask?.typed && text.trim()) void answer(ask.typed(text));
 }
 let transcriptRebuilds = 0;
 let durableBinding = "";
@@ -618,9 +626,21 @@ async function runSessionCommand(command: NonNullable<ReturnType<typeof sessionC
   finally { submitting = false; if (!closing) refresh(); }
 }
 async function submit(mode: SubmitMode, supplied?: string) {
-  const text = supplied ?? editor.text;
-  if (ask) { if (mode === "prompt" && ask.typed && text.trim()) await answer(ask.typed(text)); return; }
-  if (!ready || !rpc || picker || submitting || stopping || settings.applying || (!text.trim() && !attachments.size)) return;
+  if (ask || picker) return;
+  const text = supplied ?? draft.text;
+  const intent = workflowCommand(text);
+  if (intent) {
+    if (intent === "invalid") notify("Use /workflow on its own, without arguments or line breaks.");
+    else {
+      const revision = text === draft.text ? draft.revision : undefined;
+      runWorkflowCommand(mode, () => {
+        if (draft.revision !== revision || ask || picker || busy || pasting || clipboard.pending || attachments.size) return;
+        draft.reset(""); refresh();
+      });
+    }
+    return;
+  }
+  if (!ready || !rpc || submitting || stopping || settings.applying || (!text.trim() && !attachments.size)) return;
   if (pasting || clipboard.pending) { notify("Wait for the paste to finish."); return; }
   const command = sessionCommand(text);
   if (command) {
@@ -700,39 +720,57 @@ async function stop() {
     if (!closing) showStatus("");
   }
 }
-function toggleWorkflow() {
-  if (!workflowAvailable || picker || ask) return;
-  slash.close();
-  if (workflowLaunch) { frame(["set", workflowIntent, { text: "" }]); workflowLaunch.abort(); return; }
+function runWorkflowCommand(mode: SubmitMode, admitted?: () => void) {
+  if (busy || stopping || submitting || settings.applying || mode !== "prompt") {
+    notify("Wait until the composer is idle and use Enter or Send for /workflow."); return;
+  }
+  if (pasting || clipboard.pending) { notify("Wait for the paste to finish."); return; }
+  if (attachments.size) { notify("Remove attachments before using /workflow."); return; }
+  if (workflowLaunch && (!workflow.open || workflowLaunch.signal.aborted)) {
+    notify("Wait for Workflow to finish opening or closing."); return;
+  }
+  if (!ready || !toggleWorkflow(admitted)) notify("Workflow is unavailable in this pane.");
+}
+function toggleWorkflow(admitted?: () => void) {
+  if (!workflowAvailable || picker || ask) return false;
+  if (workflowLaunch) {
+    slash.close(); frame(["set", workflowIntent, { text: "" }]); workflowLaunch.abort();
+    admitted?.(); return true;
+  }
   const pane = process.env.TERN_PANE, tern = Bun.which("tern");
-  if (!ready || !pane || !tern) return;
+  if (!ready || !pane || !tern) return false;
+  slash.close();
   const controller = workflowLaunch = new AbortController();
   const token = crypto.randomUUID().replaceAll("-", "");
   frame(["set", workflowIntent, { text: token }]);
   const closed = () => {
-    if (workflowLaunch !== controller) return;
+    if (workflowLaunch !== controller) return false;
     if (workflow.open) workflow.toggle();
     workflowLaunch = undefined; workflowFrame = undefined;
     if (!closing) frame(["set", workflowIntent, { text: "" }], ["set", "workflow-toggle", { text: "Workflow" }]);
+    return true;
   };
   workflowLifetime = launchWorkflowPane(tern, pane, token, controller.signal, workflowInput, send => {
-    if (workflowLaunch !== controller || controller.signal.aborted || closing || !ready) { controller.abort(); return; }
+    if (workflowLaunch !== controller || controller.signal.aborted || closing || !ready || ask || picker) {
+      controller.abort(); return;
+    }
     workflowFrame = send; workflow.toggle();
     send(["focus", "workflow"]);
     frame(["set", workflowIntent, { text: "" }], ["set", "workflow-toggle", { text: "Hide Workflow" }]);
-  }, closed).catch(error => {
-    closed();
-    if (!closing) notify(`Could not open workflow: ${why(error)}`, "error");
+    admitted?.();
+  }).then(() => { closed(); }, error => {
+    if (closed() && !closing && !controller.signal.aborted) notify(`Could not open workflow: ${why(error)}`, "error");
   });
+  return true;
 }
 function workflowInput(i: Input) {
-  if (closing || workflowLaunch?.signal.aborted || !workflow.open) return;
+  if (closing || workflowLaunch?.signal.aborted) return;
   if (i.kind === "event" && i.value.ev === "theme" && typeof i.value.dark === "boolean") {
     workflow.theme(i.value.dark); return;
   }
+  if (!workflow.open) return;
   if (i.kind === "event" && i.value.ev === "action") {
     const { id, act } = i.value;
-    if (id === "workflow-close" && act === "close") { workflowLaunch?.abort(); return; }
     if (id === "workflow-file" && act === "open-file" && !ask && !picker) {
       const launch = workflowLaunch;
       const tern = Bun.which("tern"), pane = process.env.TERN_PANE;
@@ -756,10 +794,15 @@ function insertCommand(id?: unknown) {
   if (!ready || busy || stopping || submitting || ask || picker) return;
   const text = slash.pick(id);
   if (!text) return;
+  if (workflowCommand(text) === "bare") { runWorkflowCommand("prompt"); return; }
   const local = sessionCommand(text);
   if (local) { void runSessionCommand(local, draft.revision); return; }
   draft.replaceDraft(text);
   frame(["focus", "draft"]); refresh();
+}
+function submitComposer(supplied?: string) {
+  if (slash.shouldPickOnSubmit(draft, supplied)) insertCommand();
+  else void submit("prompt", supplied);
 }
 function handle(i: Input) {
   if (closing) return;
@@ -783,10 +826,7 @@ function handle(i: Input) {
         return;
       case "focus": if (e.id === "draft") frame(["focus", "draft"]); return;
       case "send":
-        if (e.id === "draft" && !ask) {
-          if (slash.choice) insertCommand();
-          else void submit("prompt", typeof e.text === "string" ? e.text : undefined);
-        }
+        if (e.id === "draft" && !ask) submitComposer(typeof e.text === "string" ? e.text : undefined);
         return;
       case "action":
         if (e.act === "toggle-tool-activity") { transcript.toggleActivity(string(e.id)); return; }
@@ -800,6 +840,7 @@ function handle(i: Input) {
         if (e.id === "workflow-toggle" && e.act === "workflow") { toggleWorkflow(); return; }
         if (e.id === "stop" && e.act === "stop") void stop();
         if (e.id === "send" && e.act === "submit") void submit("prompt");
+        if (ask?.typed && e.id === `${ask.id}.send` && e.act === "answer-typed") answerTyped();
         if (ask && e.act === "choose") {
           const choice = ask.choices.find((_, n) => e.id === `${ask?.id}.${n}`);
           if (choice) void answer(choice.fields);
@@ -813,16 +854,21 @@ function handle(i: Input) {
   if (!live || !ready) return;
   if (i.kind === "key" && slash.choice) {
     if (["\x1b[A", "\x1b[B"].includes(i.value)) { slash.move(i.value.endsWith("A") ? -1 : 1); return; }
-    if (["\r", "\x1b[13u", "\t"].includes(i.value)) { insertCommand(); return; }
+    if (i.value === "\t") { insertCommand(); return; }
   }
   if (i.kind === "key" && isStopKey(i.value)) { slash.close(); void stop(); return; }
   if (ask && !ask.typed) return;
   const action = editor.apply(i);
   switch (action) {
     case "edit":
-      if (editor === draft && !busy && !submitting && !stopping) slash.edit(draft.text, draft.cursor);
+      if (editor === draft && !busy && !submitting && !stopping) slash.edit(draft.text, draft.cursor, draft.revision);
       refresh(); break;
-    case "prompt": case "steer": case "follow_up": void submit(action); break;
+    case "prompt":
+      if (ask) answerTyped(); else submitComposer();
+      break;
+    case "steer": case "follow_up":
+      if (!ask) void submit(action);
+      break;
     case "fold": transcript.flipTools(); break;
     case "exit": void close(); break;
   }
