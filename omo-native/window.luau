@@ -43,10 +43,6 @@ local function launch(id: string, title: string, args: string)
         })
         if launched then
             owned[launched] = true
-            if isLocal then
-                localIcons[launched] = true
-                refreshLocalIcons()
-            end
         end
     end })
 end
@@ -79,48 +75,9 @@ local function surface_node(cx: WindowCx, pane: number, mode: string, id: string
     return if node and node.id == id then node else nil
 end
 
-local function recoverLocalIcons(cx: WindowCx?)
-    if not cx then return end
-    local changed = false
-    for _, host in cx.hosts:list() do
-        if host.kind ~= "local" then continue end
-        for _, id in host.panes do
-            if localIcons[id] then continue end
-            local pane = cx.session:pane(id)
-            if pane and pane.exited == nil and (pane.kind == "agent" or pane.kind == "terminal") then
-                local marker = surface_node(cx, id, "inline", "tern-plugins-omo-native-local-palette-icon-v1")
-                if marker and marker.k == "text" and marker.p and marker.p.hidden == true then
-                    localIcons[id] = true
-                    changed = true
-                end
-            end
-        end
-    end
-    if changed then refreshLocalIcons() end
-end
-
--- Entry also runs on reload, when window_start does not fire again.
-tern.timer(0, recoverLocalIcons)
-tern.on("window_start", function(cx)
-    recoverLocalIcons(cx)
-    -- Give daemon surface replay one bounded follow-up after attachment.
-    tern.timer(500, recoverLocalIcons)
-end)
-
-local function forgetLocalIcon(pane: number)
-    if localIcons[pane] then
-        localIcons[pane] = nil
-        refreshLocalIcons()
-    end
-end
-
 local sized: { [number]: boolean } = {}
 tern.on("pane_closed", function(ev)
     sized[ev.pane] = nil
-    forgetLocalIcon(ev.pane)
-end)
-tern.on("agent_finished", function(ev)
-    if ev.result == "exited" then forgetLocalIcon(ev.pane) end
 end)
 
 tern.command({
@@ -162,3 +119,55 @@ tern.command({
         if layout.root then visit(layout.root) end
     end,
 })
+
+local scan: { number } = {}
+local cursor = 1
+local nextIcons: { [number]: boolean } = {}
+
+local function reconcileLocalIcons(cx: WindowCx?)
+    if not cx then return end
+    if cursor == 1 then
+        for _, host in cx.hosts:list() do
+            if host.kind == "local" then
+                scan = host.panes
+                break
+            end
+        end
+    end
+
+    -- Take one snapshot per round so churn cannot starve later panes.
+    local last = math.min(cursor + 31, #scan)
+    for index = cursor, last do
+        local id = scan[index]
+        local pane = cx.session:pane(id)
+        if pane and pane.exited == nil and (pane.kind == "agent" or pane.kind == "terminal") then
+            local marker = surface_node(cx, id, "inline", "tern-plugins-omo-native-local-palette-icon-v1")
+            if marker and marker.k == "text" and marker.p and marker.p.hidden == true then
+                nextIcons[id] = true
+            end
+        end
+    end
+    cursor = last + 1
+    if cursor > #scan then
+        local changed = false
+        for id in nextIcons do
+            if not localIcons[id] then changed = true; break end
+        end
+        if not changed then
+            for id in localIcons do
+                if not nextIcons[id] then changed = true; break end
+            end
+        end
+        if changed then
+            localIcons = nextIcons
+            refreshLocalIcons()
+        end
+        scan, cursor, nextIcons = {}, 1, {}
+    end
+    tern.timer(2000, reconcileLocalIcons)
+end
+
+-- The optional cosmetic timer must not gate command registration.
+if type(tern.timer) == "function" then
+    tern.timer(0, reconcileLocalIcons)
+end
