@@ -1,12 +1,12 @@
 --!strict
 
-local localCommand = "'" .. tern.plugin.dir:gsub("'", "'\"'\"'") .. "'/omo-native"
+local localCommand = "'" .. tern.plugin.dir:gsub("'", "'\"'\"'") .. "'/omo-native --palette-icon"
 
 -- Tern groups OMO under "agent"; register by executable to leave other agents alone.
 tern.chrome.program_icon("omo-native", "puzzle")
 
 local owned: { [number]: boolean } = {}
--- Only local palette launches in this window VM; reload/reattach starts fresh.
+-- Cosmetic only. Recovered panes never enter the Workflow ownership set.
 local localIcons: { [number]: boolean } = {}
 
 local function refreshLocalIcons()
@@ -79,13 +79,48 @@ local function surface_node(cx: WindowCx, pane: number, mode: string, id: string
     return if node and node.id == id then node else nil
 end
 
+local function recoverLocalIcons(cx: WindowCx?)
+    if not cx then return end
+    local changed = false
+    for _, host in cx.hosts:list() do
+        if host.kind ~= "local" then continue end
+        for _, id in host.panes do
+            if localIcons[id] then continue end
+            local pane = cx.session:pane(id)
+            if pane and pane.exited == nil and (pane.kind == "agent" or pane.kind == "terminal") then
+                local marker = surface_node(cx, id, "inline", "tern-plugins-omo-native-local-palette-icon-v1")
+                if marker and marker.k == "text" and marker.p and marker.p.hidden == true then
+                    localIcons[id] = true
+                    changed = true
+                end
+            end
+        end
+    end
+    if changed then refreshLocalIcons() end
+end
+
+-- Entry also runs on reload, when window_start does not fire again.
+tern.timer(0, recoverLocalIcons)
+tern.on("window_start", function(cx)
+    recoverLocalIcons(cx)
+    -- Give daemon surface replay one bounded follow-up after attachment.
+    tern.timer(500, recoverLocalIcons)
+end)
+
+local function forgetLocalIcon(pane: number)
+    if localIcons[pane] then
+        localIcons[pane] = nil
+        refreshLocalIcons()
+    end
+end
+
 local sized: { [number]: boolean } = {}
 tern.on("pane_closed", function(ev)
     sized[ev.pane] = nil
-    if localIcons[ev.pane] then
-        localIcons[ev.pane] = nil
-        refreshLocalIcons()
-    end
+    forgetLocalIcon(ev.pane)
+end)
+tern.on("agent_finished", function(ev)
+    if ev.result == "exited" then forgetLocalIcon(ev.pane) end
 end)
 
 tern.command({
