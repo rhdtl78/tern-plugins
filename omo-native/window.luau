@@ -1,8 +1,5 @@
 --!strict
 
--- Quote the directory, but keep the executable basename visible to Tern.
-local command = "'" .. tern.plugin.dir:gsub("'", "'\"'\"'") .. "'/omo-native"
-
 -- Tern groups OMO under "agent"; register by executable to leave other agents alone.
 tern.chrome.program_icon("omo-native", "puzzle")
 
@@ -14,7 +11,8 @@ local function launch(id: string, title: string, args: string)
         local pane = if focused then cx.session:pane(focused) else nil
         local cwd = if pane and (pane.kind == "terminal" or pane.kind == "agent") then pane.cwd else nil
         local launched = cx.layout:new_tab({
-            command = (if cx.hosts:current().kind == "local" then command else "omo-native") .. args,
+            -- Tern identifies the launcher here; the host spawn hook resolves its path.
+            command = "omo-native" .. args,
             cwd = if cwd ~= "" then cwd else nil,
         })
         if launched then
