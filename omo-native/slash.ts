@@ -1,16 +1,18 @@
 import { RpcCommandError, RpcRequestTimeoutError, RpcTransportError, type OmoRpc, type RpcRecord } from "./rpc";
 import { add, node, plain, record, string, type Op } from "./surface";
-import { sessionCommand, sessionCommands } from "./session-commands";
+import { composerCommands, sessionCommand, workflowCommand, workflowCommandName } from "./session-commands";
+import type { Editor } from "./editor";
 
 type Source = Pick<OmoRpc, "sessionId" | "request">;
 type Command = { readonly name: string; readonly description: string; readonly source: string };
 const token = /^[\p{L}\p{N}_:-][\p{L}\p{N}_.:-]*$/u;
 
 function catalog(value: unknown): Command[] {
-  const commands = new Map<string, Command>(sessionCommands.map(row => [row.name, row]));
+  const commands = new Map<string, Command>(composerCommands.map(row => [row.name, row]));
   for (const raw of Array.isArray(value) ? value : []) {
     const { name, description, source, syntax } = record(raw);
-    if (typeof name !== "string" || !token.test(name) || commands.has(name) || sessionCommand(`/${name}`)) continue;
+    if (typeof name !== "string" || !token.test(name) || commands.has(name) ||
+        name.toLowerCase() === workflowCommandName || sessionCommand(`/${name}`)) continue;
     if (syntax !== "slash" && !(syntax === undefined && (source === "extension" || source === "prompt"))) continue;
     commands.set(name, { name, description: plain(string(description)), source: plain(string(source)) });
   }
@@ -27,6 +29,7 @@ export class SlashMenu {
   #index = 0;
   #query?: string;
   #selection?: string;
+  #draftRevision?: number;
   buttons: readonly { readonly id: string; readonly name: string }[] = [];
   constructor(private readonly frame: (...ops: Op[]) => void) {}
 
@@ -48,12 +51,12 @@ export class SlashMenu {
     this.#version++;
     this.#rows = catalog(rows); this.#filter();
   }
-  edit(text: string, cursor: number) {
+  edit(text: string, cursor: number, revision?: number) {
     const q = text.slice(1);
     if (cursor !== text.length || !text.startsWith("/") || (q && !token.test(q))) { this.close(); return; }
     const query = q.toLowerCase();
-    if (query !== this.#query) this.#selection = undefined;
-    this.#query = query; this.#filter();
+    if (query !== this.#query || revision !== this.#draftRevision) this.#selection = undefined;
+    this.#draftRevision = revision; this.#query = query; this.#filter();
   }
   #filter() {
     const q = this.#query;
@@ -65,6 +68,12 @@ export class SlashMenu {
     this.#draw();
   }
   get choice() { return this.#matches[this.#index]?.name; }
+  shouldPickOnSubmit(draft: Pick<Editor, "text" | "revision">, supplied?: string) {
+    // An editor send can arrive with new text before its edit event.
+    if (!this.choice || this.#draftRevision !== draft.revision || (supplied !== undefined && supplied !== draft.text)) return false;
+    const intent = workflowCommand(draft.text);
+    return intent === undefined || (intent === "bare" && this.#selection !== undefined);
+  }
   move(by: number) {
     this.#index = Math.max(0, Math.min(this.#matches.length - 1, this.#index + by));
     this.#selection = this.choice;
@@ -75,7 +84,7 @@ export class SlashMenu {
     if (!name) return;
     this.close(); return `/${name} `;
   }
-  close() { this.#query = undefined; this.#selection = undefined; this.#matches = []; this.#index = 0; this.#draw(); }
+  close() { this.#query = undefined; this.#selection = undefined; this.#draftRevision = undefined; this.#matches = []; this.#index = 0; this.#draw(); }
   #draw() {
     if (this.buttons.length) this.frame(["del", "slash-menu"]);
     const first = Math.max(0, this.#index - 4), revision = ++this.#revision;

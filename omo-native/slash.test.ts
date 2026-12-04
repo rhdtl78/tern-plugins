@@ -1,6 +1,7 @@
 import { expect, test } from "bun:test";
+import { Editor } from "./editor";
 import { SlashMenu } from "./slash";
-import { sessionCommand } from "./session-commands";
+import { sessionCommand, workflowCommand } from "./session-commands";
 import { RpcCommandError, RpcTransportError } from "./rpc";
 import type { Op } from "./surface";
 
@@ -97,11 +98,11 @@ test("session actions remain searchable and authoritative across RPC catalog cha
   await loaded;
   menu.edit("/", 1);
   const seen = new Set<string>();
-  for (let i = 0; i < names.length + 1; i++) {
+  for (let i = 0; i < names.length + 2; i++) {
     if (menu.choice) seen.add(menu.choice);
     menu.move(1);
   }
-  expect([...seen]).toEqual(["clone", "fork", "help", "name", "new", "rename", "resume", "session", "sessions", "tree"]);
+  expect([...seen]).toEqual(["clone", "fork", "help", "name", "new", "rename", "resume", "session", "sessions", "tree", "workflow"]);
   menu.changed(owner.sessionId, []);
   for (const name of names) {
     menu.edit(`/${name}`, name.length + 1);
@@ -114,6 +115,74 @@ test("unexpected request failures reach the slash discovery caller", async () =>
   const error = new TypeError("request failed unexpectedly");
   deferred.reject(error);
   await expect(loaded).rejects.toBe(error);
+});
+
+test("#38 Workflow is selectable before discovery returns", () => {
+  const { menu } = setup();
+  menu.edit("/workf", 6);
+  expect(menu.pick()).toBe("/workflow ");
+});
+
+test("#38 remote discovery cannot shadow local Workflow", async () => {
+  const { menu, deferred, loaded } = setup();
+  deferred.resolve({ data: { commands: [command("workflow"), command("WORKFLOW")] } });
+  await loaded;
+  menu.edit("/workf", 6);
+  expect(menu.buttons.map(row => row.name)).toEqual(["workflow"]);
+});
+
+test.each([undefined, "/workflow"] as const)("#38 submitting %j honors the explicit Workflow-prefix highlight", async (supplied) => {
+  const { menu, deferred, loaded } = setup();
+  deferred.resolve({ data: { commands: [command("workflow-extra")] } });
+  await loaded;
+  const draft = new Editor();
+  draft.reset("/workflow");
+  menu.edit(draft.text, draft.cursor, draft.revision);
+
+  expect(menu.shouldPickOnSubmit(draft, supplied)).toBe(false);
+  menu.move(1);
+  expect(menu.shouldPickOnSubmit(draft, supplied) ? menu.pick() : draft.text).toBe("/workflow-extra ");
+});
+
+test("#38 a highlighted match cannot override a newer native send payload", async () => {
+  const { menu, deferred, loaded } = setup();
+  deferred.resolve({ data: { commands: [command("workflow-extra")] } });
+  await loaded;
+  const draft = new Editor();
+  draft.reset("/workflow");
+  menu.edit(draft.text, draft.cursor, draft.revision);
+  menu.move(1);
+
+  const supplied = "/workflow/file";
+  expect(menu.shouldPickOnSubmit(draft, supplied) ? menu.pick() : supplied).toBe("/workflow/file");
+});
+
+test("#38 a previous revision's highlight cannot capture the same text after a draft reset", async () => {
+  const { menu, deferred, loaded } = setup();
+  deferred.resolve({ data: { commands: [command("workflow-extra")] } });
+  await loaded;
+  const draft = new Editor();
+  draft.reset("/workflow");
+  menu.edit(draft.text, draft.cursor, draft.revision);
+  menu.move(1);
+
+  draft.reset("/workflow");
+  expect(menu.shouldPickOnSubmit(draft)).toBe(false);
+});
+
+test.each([
+  ["/workflow", "bare"],
+  [" /WORKFLOW \t", "bare"],
+  ["/workflow extra", "invalid"],
+  ["/workflow\n", "invalid"],
+  ["/workflow\r\nnext", "invalid"],
+  ["\n/workflow", "invalid"],
+  ["/workflow\u2028next", "invalid"],
+  ["/workflow/file", undefined],
+  ["/workflow-other", undefined],
+  ["try /workflow", undefined],
+] as const)("#38 routes %j as %j", (draft, intent) => {
+  expect(workflowCommand(draft)).toBe(intent);
 });
 
 test("render failure after successful discovery reaches the slash discovery caller", async () => {

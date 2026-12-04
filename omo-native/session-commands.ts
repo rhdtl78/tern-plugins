@@ -13,9 +13,15 @@ const commands = {
 } as const;
 
 export type SessionCommand = keyof typeof commands;
-export const sessionCommands = Object.entries(commands).map(([name, description]) => ({
-  name, description, source: "OMO Native",
-}));
+export const workflowCommandName = "workflow";
+export const composerCommands = Object.entries({ ...commands, [workflowCommandName]: "Toggle the Workflow panel" })
+  .map(([name, description]) => ({ name, description, source: "OMO Native" }));
+
+export function workflowCommand(text: string): "bare" | "invalid" | undefined {
+  const draft = text.trimStart();
+  if (!/^\/workflow(?:\s|$)/iu.test(draft)) return;
+  return /[\r\n\u2028\u2029]/u.test(text) || draft.trimEnd().toLowerCase() !== `/${workflowCommandName}` ? "invalid" : "bare";
+}
 
 export function sessionCommand(text: string) {
   // Check before trimming: even a trailing newline belongs to the draft.
