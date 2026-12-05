@@ -1,20 +1,44 @@
 --!strict
 
--- Quote the directory, but keep the executable basename visible to Tern.
-local command = "'" .. tern.plugin.dir:gsub("'", "'\"'\"'") .. "'/omo-native"
+local localCommand = "'" .. tern.plugin.dir:gsub("'", "'\"'\"'") .. "'/omo-native --palette-icon"
 
 -- Tern groups OMO under "agent"; register by executable to leave other agents alone.
 tern.chrome.program_icon("omo-native", "puzzle")
 
 local owned: { [number]: boolean } = {}
+-- Cosmetic only. Recovered panes never enter the Workflow ownership set.
+local localIcons: { [number]: boolean } = {}
+
+local function refreshLocalIcons()
+    local cards = {}
+    for pane in localIcons do
+        -- Remote renderer pane IDs are host-tagged; local IDs are unchanged in Lua.
+        table.insert(cards, (':is(.tn-face, .tn-dk-c)[data-pane="%.0f"]'):format(pane))
+    end
+    if #cards == 0 then
+        tern.css("local-omo-icons", "")
+        return
+    end
+    table.sort(cards)
+    local targets = ":is(" .. table.concat(cards, ", ") .. ")"
+    tern.css("local-omo-icons", targets .. [[ {
+        background-image: url(omo-icon.svg);
+        background-position: center;
+        background-repeat: no-repeat;
+        background-size: contain;
+    }
+    ]] .. targets .. [[ > :is(svg, .tn-dk-g) { visibility: hidden; }
+    ]])
+end
 
 local function launch(id: string, title: string, args: string)
     tern.command({ id = id, title = title, run = function(cx)
         local focused = cx.session:focused()
         local pane = if focused then cx.session:pane(focused) else nil
         local cwd = if pane and (pane.kind == "terminal" or pane.kind == "agent") then pane.cwd else nil
+        local isLocal = cx.hosts:current().kind == "local"
         local launched = cx.layout:new_tab({
-            command = (if cx.hosts:current().kind == "local" then command else "omo-native") .. args,
+            command = (if isLocal then localCommand else "omo-native") .. args,
             cwd = if cwd ~= "" then cwd else nil,
         })
         if launched then
@@ -95,3 +119,55 @@ tern.command({
         if layout.root then visit(layout.root) end
     end,
 })
+
+local scan: { number } = {}
+local cursor = 1
+local nextIcons: { [number]: boolean } = {}
+
+local function reconcileLocalIcons(cx: WindowCx?)
+    if not cx then return end
+    if cursor == 1 then
+        for _, host in cx.hosts:list() do
+            if host.kind == "local" then
+                scan = host.panes
+                break
+            end
+        end
+    end
+
+    -- Take one snapshot per round so churn cannot starve later panes.
+    local last = math.min(cursor + 31, #scan)
+    for index = cursor, last do
+        local id = scan[index]
+        local pane = cx.session:pane(id)
+        if pane and pane.exited == nil and (pane.kind == "agent" or pane.kind == "terminal") then
+            local marker = surface_node(cx, id, "inline", "tern-plugins-omo-native-local-palette-icon-v1")
+            if marker and marker.k == "text" and marker.p and marker.p.hidden == true then
+                nextIcons[id] = true
+            end
+        end
+    end
+    cursor = last + 1
+    if cursor > #scan then
+        local changed = false
+        for id in nextIcons do
+            if not localIcons[id] then changed = true; break end
+        end
+        if not changed then
+            for id in localIcons do
+                if not nextIcons[id] then changed = true; break end
+            end
+        end
+        if changed then
+            localIcons = nextIcons
+            refreshLocalIcons()
+        end
+        scan, cursor, nextIcons = {}, 1, {}
+    end
+    tern.timer(2000, reconcileLocalIcons)
+end
+
+-- The optional cosmetic timer must not gate command registration.
+if type(tern.timer) == "function" then
+    tern.timer(0, reconcileLocalIcons)
+end

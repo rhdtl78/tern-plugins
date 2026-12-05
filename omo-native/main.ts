@@ -32,6 +32,7 @@ const input = new InputStream(() => { if (!clipboard.pending) clipboardError(cli
 const composerMode = new ComposerMode();
 let editor = draft;
 const workflowIntent = "workflow-open-intent";
+const paletteIconMarker = "tern-plugins-omo-native-local-palette-icon-v1";
 const frame = (...ops: Op[]) => screen.frame(...ops);
 const slash = new SlashMenu(frame);
 let workflowFrame: ((...ops: Op[]) => void) | undefined;
@@ -68,7 +69,9 @@ const clipboard = new Clipboard(packet => process.stdout.write(packet), (mime, b
   clipboardError(reason);
 });
 const pendingRows = new Set<string>();
-const fromShell = process.argv[2] === "--from-shell", args = process.argv.slice(fromShell ? 3 : 2);
+const fromShell = process.argv[2] === "--from-shell";
+const paletteIcon = process.argv[2] === "--palette-icon";
+const args = process.argv.slice(fromShell || paletteIcon ? 3 : 2);
 const resume = args.length === 1 && (args[0] === "--resume" || args[0] === "-r");
 const terminal = new PaneTerminal(input, fromShell);
 const waiting = new Map<string, RpcRecord>();
@@ -336,6 +339,8 @@ async function start(hello: RpcRecord) {
   ` });
   if (quotaAvailable) screen.send("s", { sf: surface, name: "omo-subscription-usage", css: usageCss });
   frame(add(surface, node("main", "col", {}, [welcomeCard()])), add(surface, node("dock", "col", {}, [
+    // TSP drops the dock on close, even when the transcript is retained.
+    ...(paletteIcon ? [node(paletteIconMarker, "text", { hidden: true })] : []),
     node("dialogs", "col"),
     node("pending-messages", "scroll", { hidden: true, max: { h: "6lines" } }),
     node("composer", "col", { role: "omp.editor" }, [
